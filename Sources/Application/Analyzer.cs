@@ -25,14 +25,25 @@ namespace Mmu.Mlra.ReferenceBuddy
             null,
             WellKnownDiagnosticTags.CompilationEnd);
 
+        private static readonly DiagnosticDescriptor _testOnlyRule = new DiagnosticDescriptor(
+            "ROL002",
+            "Class or Method Only Referenced by Tests",
+            "{0} '{1}' is only referenced by tests",
+            "Usage",
+            DiagnosticSeverity.Warning,
+            true,
+            null,
+            null,
+            WellKnownDiagnosticTags.CompilationEnd);
+
         private static readonly ImmutableHashSet<string> _testAttributeNames =
             ImmutableHashSet.Create(StringComparer.OrdinalIgnoreCase, "Fact", "Theory", "Test", "TestMethod", "TestClass", "TestFixture");
 
-        public override ImmutableArray<DiagnosticDescriptor> SupportedDiagnostics => ImmutableArray.Create(_rule);
+        public override ImmutableArray<DiagnosticDescriptor> SupportedDiagnostics => ImmutableArray.Create(_rule, _testOnlyRule);
 
         public override void Initialize(AnalysisContext context)
         {
-            context.ConfigureGeneratedCodeAnalysis(GeneratedCodeAnalysisFlags.None);
+            context.ConfigureGeneratedCodeAnalysis(GeneratedCodeAnalysisFlags.Analyze);
             context.EnableConcurrentExecution();
             context.RegisterCompilationStartAction(compilationContext =>
             {
@@ -42,9 +53,21 @@ namespace Mmu.Mlra.ReferenceBuddy
                 var iRequestHandlerOfT = compilationContext.Compilation.GetTypeByMetadataName("MediatR.IRequestHandler`2");
 
                 var trackedRequests = new ConcurrentDictionary<INamedTypeSymbol, RequestUsageData>(SymbolEqualityComparer.Default);
+                var testOnlyUsages = new ConcurrentDictionary<ISymbol, ReferenceKind>(SymbolEqualityComparer.Default);
+
+                compilationContext.RegisterSyntaxNodeAction(
+                    syntaxContext => TrackTestOnlyUsage(syntaxContext, testOnlyUsages),
+                    SyntaxKind.IdentifierName,
+                    SyntaxKind.GenericName,
+                    SyntaxKind.ImplicitObjectCreationExpression);
 
                 compilationContext.RegisterSymbolAction(symbolContext =>
                 {
+                    if (symbolContext.IsGeneratedCode)
+                    {
+                        return;
+                    }
+
                     var typeSymbol = (INamedTypeSymbol)symbolContext.Symbol;
 
                     if (!IsRequestType(typeSymbol, iRequest, iRequestOfT) && !HasRequestBaseTypeSyntax(typeSymbol))
@@ -57,6 +80,11 @@ namespace Mmu.Mlra.ReferenceBuddy
 
                 compilationContext.RegisterSyntaxNodeAction(syntaxContext =>
                 {
+                    if (syntaxContext.IsGeneratedCode)
+                    {
+                        return;
+                    }
+
                     var classDeclaration = (ClassDeclarationSyntax)syntaxContext.Node;
                     var classSymbol = syntaxContext.SemanticModel.GetDeclaredSymbol(classDeclaration, syntaxContext.CancellationToken);
 
@@ -75,6 +103,11 @@ namespace Mmu.Mlra.ReferenceBuddy
 
                 compilationContext.RegisterSyntaxNodeAction(syntaxContext =>
                     {
+                        if (syntaxContext.IsGeneratedCode)
+                        {
+                            return;
+                        }
+
                         var typeSyntax = (TypeSyntax)syntaxContext.Node;
                         var typeSymbol = ResolveType(typeSyntax, syntaxContext.SemanticModel, syntaxContext.CancellationToken);
 
@@ -106,7 +139,7 @@ namespace Mmu.Mlra.ReferenceBuddy
                 {
                     foreach (var requestUsage in trackedRequests.Values)
                     {
-                        if (requestUsage.RequestType.IsGenericType)
+                        if (requestUsage.RequestType.IsGenericType || HasUsedImplicitlyAttribute(requestUsage.RequestType))
                         {
                             continue;
                         }
@@ -125,8 +158,99 @@ namespace Mmu.Mlra.ReferenceBuddy
 
                         endContext.ReportDiagnostic(Diagnostic.Create(_rule, location, requestUsage.RequestType.Name));
                     }
+
+                    foreach (var usage in testOnlyUsages)
+                    {
+                        if (usage.Value != ReferenceKind.Test)
+                        {
+                            continue;
+                        }
+
+                        var declaringClass = usage.Key as INamedTypeSymbol ?? usage.Key.ContainingType;
+                        if (HasUsedImplicitlyAttribute(declaringClass))
+                        {
+                            continue;
+                        }
+
+                        var location = usage.Key.Locations.First(loc => loc.IsInSource);
+                        var kind = usage.Key is INamedTypeSymbol ? "Class" : "Method";
+                        endContext.ReportDiagnostic(Diagnostic.Create(_testOnlyRule, location, kind, usage.Key.Name));
+                    }
                 });
             });
+        }
+
+        private static void TrackTestOnlyUsage(
+            SyntaxNodeAnalysisContext context,
+            ConcurrentDictionary<ISymbol, ReferenceKind> usages)
+        {
+            var target = context.SemanticModel.GetSymbolInfo(context.Node, context.CancellationToken).Symbol;
+
+            if (context.Node is ImplicitObjectCreationExpressionSyntax && target is IMethodSymbol constructor)
+            {
+                target = constructor.ContainingType.OriginalDefinition;
+            }
+            else if (target is IMethodSymbol method)
+            {
+                method = method.ReducedFrom ?? method;
+                target = (method.PartialDefinitionPart ?? method).OriginalDefinition;
+            }
+            else if (target is INamedTypeSymbol type)
+            {
+                target = type.OriginalDefinition;
+            }
+
+            if (!IsTestOnlyCandidate(target))
+            {
+                return;
+            }
+
+            var owner = context.SemanticModel.GetEnclosingSymbol(context.Node.SpanStart, context.CancellationToken);
+            if (owner == null || IsWithinDeclaration(owner, target))
+            {
+                return;
+            }
+
+            var kind = IsInsideUnitTest(owner) ? ReferenceKind.Test : ReferenceKind.Production;
+            usages.AddOrUpdate(target, kind, (_, existing) => existing | kind);
+        }
+
+        private static bool IsTestOnlyCandidate(ISymbol symbol)
+        {
+            var isClass = symbol is INamedTypeSymbol type && type.TypeKind == TypeKind.Class;
+            var isClassMethod = symbol is IMethodSymbol method &&
+                                (method.MethodKind == MethodKind.Ordinary || method.MethodKind == MethodKind.LocalFunction) &&
+                                method.ContainingType?.TypeKind == TypeKind.Class;
+
+            return (isClass || isClassMethod) && !symbol.IsImplicitlyDeclared &&
+                   symbol.Locations.Any(location => location.IsInSource) && !IsInsideUnitTest(symbol);
+        }
+
+        private static bool IsWithinDeclaration(ISymbol owner, ISymbol target)
+        {
+            for (var current = owner; current != null; current = current.ContainingSymbol)
+            {
+                var declaration = current is IMethodSymbol method ? method.PartialDefinitionPart ?? method : current;
+                if (SymbolEqualityComparer.Default.Equals(declaration.OriginalDefinition, target))
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        [Flags]
+        private enum ReferenceKind
+        {
+            Test = 1,
+            Production = 2
+        }
+
+        private static bool HasUsedImplicitlyAttribute(INamedTypeSymbol typeSymbol)
+        {
+            return typeSymbol.GetAttributes().Any(attribute =>
+                attribute.AttributeClass?.ToDisplayString() == "JetBrains.Annotations.UsedImplicitlyAttribute");
         }
 
         private static bool HasRequestBaseTypeSyntax(ClassDeclarationSyntax classDeclaration)
