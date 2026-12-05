@@ -279,7 +279,7 @@ namespace Sample
             GetTestOnlyDeclarations(diagnostics).Should().BeEmpty();
         }
 
-        private static (string Text, int Line)[] GetTestOnlyDeclarations(ImmutableArray<Diagnostic> diagnostics)
+        private static(string Text, int Line)[] GetTestOnlyDeclarations(ImmutableArray<Diagnostic> diagnostics)
         {
             return diagnostics
                 .Where(diagnostic => diagnostic.Id == "ROL002")

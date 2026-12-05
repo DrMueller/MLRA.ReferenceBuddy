@@ -167,6 +167,7 @@ namespace Mmu.Mlra.ReferenceBuddy
                         }
 
                         var declaringClass = usage.Key as INamedTypeSymbol ?? usage.Key.ContainingType;
+
                         if (HasUsedImplicitlyAttribute(declaringClass))
                         {
                             continue;
@@ -200,12 +201,13 @@ namespace Mmu.Mlra.ReferenceBuddy
                 target = type.OriginalDefinition;
             }
 
-            if (!IsTestOnlyCandidate(target))
+            if (target == null || !IsTestOnlyCandidate(target))
             {
                 return;
             }
 
             var owner = context.SemanticModel.GetEnclosingSymbol(context.Node.SpanStart, context.CancellationToken);
+
             if (owner == null || IsWithinDeclaration(owner, target))
             {
                 return;
@@ -231,6 +233,7 @@ namespace Mmu.Mlra.ReferenceBuddy
             for (var current = owner; current != null; current = current.ContainingSymbol)
             {
                 var declaration = current is IMethodSymbol method ? method.PartialDefinitionPart ?? method : current;
+
                 if (SymbolEqualityComparer.Default.Equals(declaration.OriginalDefinition, target))
                 {
                     return true;
