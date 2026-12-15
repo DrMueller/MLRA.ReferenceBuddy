@@ -22,6 +22,9 @@ public class AnalyzerExceptionDebuggingSmokeTests
         Assert.Contains("inner smoke", rethrown.ToString());
     }
 
-    private static void ThrowFromCallback(Exception exception) => throw exception;
+    private static void ThrowFromCallback(Exception exception)
+    {
+        throw exception;
+    }
 }
 #endif
