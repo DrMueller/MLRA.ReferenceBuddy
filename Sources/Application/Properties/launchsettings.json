@@ -1,0 +1,8 @@
+{
+  "profiles": {
+    "Debug Analyzer": {
+      "commandName": "DebugRoslynComponent",
+      "targetProject": "C:\\MyGit\\Kunden\\Modan\\Feldkalender2\\Sources\\Application\\Application\\2_modan.FK2.Application.csproj"
+    }
+  }
+}

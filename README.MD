@@ -32,6 +32,8 @@ Build the VSIX and analyzer in **Debug**, set the VSIX project as the startup pr
 - `Start` and `End` identify the compilation being analyzed. `ROL001` logs recognized requests, reference locations and owners, and the decision to report or skip the warning on the **request**.
 - `Handler declaration` shows which MediatR interface the handler implements. `ROL002` logs direct references to the handler or its methods, whether they counted as `Test` or `Production`, and any report or skip decision for tracked targets. When no direct references count for a handler class, the trace explicitly records why the class was skipped. A handler declaration alone does not produce a `ROL002` warning. A test in a separate project cannot provide a direct test reference in the handler's compilation.
 
+Unexpected callback exceptions appear as `[ReferenceBuddy] <callback> failed:` followed by the full exception and stack trace. Set a breakpoint in `LogCallbackException` to inspect the exception before it is rethrown. Expected callback cancellation is not logged.
+
 The traces do not change warning behavior and are omitted from Release builds. Review source paths and symbol names before sharing the output.
 
 ## Dependency policy

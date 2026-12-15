@@ -51,9 +51,21 @@ namespace Mmu.Mlra.ReferenceBuddy
 
         public override void Initialize(AnalysisContext context)
         {
+#if DEBUG
+            System.Diagnostics.Debugger.Launch();
+#endif
+
+
             context.ConfigureGeneratedCodeAnalysis(GeneratedCodeAnalysisFlags.Analyze);
             context.EnableConcurrentExecution();
-            context.RegisterCompilationStartAction(compilationContext =>
+            context.RegisterCompilationStartAction(AnalyzeCompilation);
+        }
+
+        private static void AnalyzeCompilation(CompilationStartAnalysisContext compilationContext)
+        {
+#if DEBUG
+            try
+#endif
             {
                 var iRequest = compilationContext.Compilation.GetTypeByMetadataName("MediatR.IRequest");
                 var iRequestOfT = compilationContext.Compilation.GetTypeByMetadataName("MediatR.IRequest`1");
@@ -71,12 +83,13 @@ namespace Mmu.Mlra.ReferenceBuddy
 #endif
 
                 compilationContext.RegisterSyntaxNodeAction(
-                    syntaxContext => TrackTestOnlyUsage(syntaxContext, testOnlyUsages),
+                    WithExceptionDebugging<SyntaxNodeAnalysisContext>(nameof(TrackTestOnlyUsage), c => c.CancellationToken,
+                        syntaxContext => TrackTestOnlyUsage(syntaxContext, testOnlyUsages)),
                     SyntaxKind.IdentifierName,
                     SyntaxKind.GenericName,
                     SyntaxKind.ImplicitObjectCreationExpression);
 
-                compilationContext.RegisterSymbolAction(symbolContext =>
+                compilationContext.RegisterSymbolAction(WithExceptionDebugging<SymbolAnalysisContext>("RequestSymbol", c => c.CancellationToken, symbolContext =>
                 {
                     if (symbolContext.IsGeneratedCode)
                     {
@@ -95,9 +108,9 @@ namespace Mmu.Mlra.ReferenceBuddy
 
                     trackedRequests.TryAdd(typeSymbol, new RequestUsageData(typeSymbol));
                     Debug.WriteLine($"[ReferenceBuddy] ROL001 request declaration: '{typeSymbol}' ({typeSymbol.ContainingAssembly.Name})");
-                }, SymbolKind.NamedType);
+                }), SymbolKind.NamedType);
 
-                compilationContext.RegisterSyntaxNodeAction(syntaxContext =>
+                compilationContext.RegisterSyntaxNodeAction(WithExceptionDebugging<SyntaxNodeAnalysisContext>("RequestDeclaration", c => c.CancellationToken, syntaxContext =>
                 {
                     if (syntaxContext.IsGeneratedCode)
                     {
@@ -119,9 +132,9 @@ namespace Mmu.Mlra.ReferenceBuddy
 
                     trackedRequests.TryAdd(classSymbol, new RequestUsageData(classSymbol));
                     Debug.WriteLine($"[ReferenceBuddy] ROL001 request syntax: '{classSymbol}' ({classSymbol.ContainingAssembly.Name})");
-                }, SyntaxKind.ClassDeclaration);
+                }), SyntaxKind.ClassDeclaration);
 
-                compilationContext.RegisterSyntaxNodeAction(syntaxContext =>
+                compilationContext.RegisterSyntaxNodeAction(WithExceptionDebugging<SyntaxNodeAnalysisContext>("RequestReference", c => c.CancellationToken, syntaxContext =>
                     {
                         if (syntaxContext.IsGeneratedCode)
                         {
@@ -145,7 +158,8 @@ namespace Mmu.Mlra.ReferenceBuddy
                             return;
                         }
 
-                        var ownerSymbol = syntaxContext.SemanticModel.GetEnclosingSymbol(typeSyntax.SpanStart, syntaxContext.CancellationToken);
+                        var ownerSymbol = GetReferenceOwner(syntaxContext);
+
                         Debug.WriteLine($"[ReferenceBuddy] ROL001 '{typeSymbol}': reference at {typeSyntax.GetLocation().GetLineSpan()}, " +
                                         $"owner={ownerSymbol?.ToDisplayString() ?? "<none>"} ({ownerSymbol?.Kind})");
 
@@ -153,13 +167,13 @@ namespace Mmu.Mlra.ReferenceBuddy
                         {
                             requestUsage.UsageOwners.Add(ownerSymbol);
                         }
-                    },
+                    }),
                     SyntaxKind.IdentifierName,
                     SyntaxKind.GenericName,
                     SyntaxKind.QualifiedName,
                     SyntaxKind.AliasQualifiedName);
 
-                compilationContext.RegisterCompilationEndAction(endContext =>
+                compilationContext.RegisterCompilationEndAction(WithExceptionDebugging<CompilationAnalysisContext>("CompilationEnd", c => c.CancellationToken, endContext =>
                 {
                     Debug.WriteLine($"[ReferenceBuddy] End '{endContext.Compilation.AssemblyName}': " +
                                     $"{trackedRequests.Count} requests, {testOnlyUsages.Count} ROL002 targets with references");
@@ -225,9 +239,53 @@ namespace Mmu.Mlra.ReferenceBuddy
                         endContext.ReportDiagnostic(Diagnostic.Create(_testOnlyRule, location, kind, usage.Key.Name));
                         LogHandlerUsage(endContext.Compilation.AssemblyName, usage.Key, $"reported at {location.GetLineSpan()}");
                     }
-                });
-            });
+                }));
+            }
+#if DEBUG
+            catch (Exception exception) when (!IsExpectedCancellation(exception, compilationContext.CancellationToken))
+            {
+                LogCallbackException("CompilationStart", exception);
+                throw;
+            }
+#endif
         }
+
+        private static Action<TContext> WithExceptionDebugging<TContext>(
+            string callbackName,
+            Func<TContext, CancellationToken> getCancellationToken,
+            Action<TContext> callback)
+        {
+#if DEBUG
+            return context =>
+            {
+                try
+                {
+                    callback(context);
+                }
+                catch (Exception exception) when (!IsExpectedCancellation(exception, getCancellationToken(context)))
+                {
+                    LogCallbackException(callbackName, exception);
+                    throw;
+                }
+            };
+#else
+            return callback;
+#endif
+        }
+
+#if DEBUG
+        private static bool IsExpectedCancellation(Exception exception, CancellationToken cancellationToken)
+        {
+            return exception is OperationCanceledException canceled &&
+                   cancellationToken.IsCancellationRequested &&
+                   canceled.CancellationToken == cancellationToken;
+        }
+
+        private static void LogCallbackException(string callbackName, Exception exception)
+        {
+            Debug.WriteLine($"[ReferenceBuddy] {callbackName} failed: {exception}");
+        }
+#endif
 
         private static bool HasRequestBaseTypeSyntax(ClassDeclarationSyntax classDeclaration)
         {
@@ -446,6 +504,20 @@ namespace Mmu.Mlra.ReferenceBuddy
             return false;
         }
 
+        private static ISymbol GetReferenceOwner(SyntaxNodeAnalysisContext context)
+        {
+            var owner = context.SemanticModel.GetEnclosingSymbol(context.Node.SpanStart, context.CancellationToken);
+
+            // The enclosing symbol in a base list can be the namespace rather than the declaring type.
+            if (owner is INamespaceSymbol &&
+                context.Node.Ancestors().OfType<BaseListSyntax>().FirstOrDefault()?.Parent is TypeDeclarationSyntax declaringType)
+            {
+                return context.SemanticModel.GetDeclaredSymbol(declaringType, context.CancellationToken) ?? owner;
+            }
+
+            return owner;
+        }
+
         private static bool IsTestOnlyCandidate(ISymbol symbol)
         {
             var isClass = symbol is INamedTypeSymbol type && type.TypeKind == TypeKind.Class;
@@ -623,7 +695,7 @@ namespace Mmu.Mlra.ReferenceBuddy
                 return;
             }
 
-            var owner = context.SemanticModel.GetEnclosingSymbol(context.Node.SpanStart, context.CancellationToken);
+            var owner = GetReferenceOwner(context);
 
             if (owner == null || IsWithinDeclaration(owner, target))
             {

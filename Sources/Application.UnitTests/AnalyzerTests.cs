@@ -279,6 +279,67 @@ namespace Sample
             GetTestOnlyDeclarations(diagnostics).Should().BeEmpty();
         }
 
+        [Fact]
+        public async Task AnalyzerReportsRequestReferencedOnlyByPrimaryConstructorHandlerAndTest()
+        {
+            const string Source = """
+                namespace MediatR
+                {
+                    public interface IRequest<TResponse> { }
+                    public interface IRequestHandler<TRequest, TResponse> where TRequest : IRequest<TResponse>
+                    {
+                        System.Threading.Tasks.Task<TResponse> Handle(TRequest request, System.Threading.CancellationToken cancellationToken);
+                    }
+                }
+
+                namespace Sample
+                {
+                    using MediatR;
+                    using System.Threading;
+                    using System.Threading.Tasks;
+
+                    public class LoadPersonQuery : IRequest<int> { public int Id { get; set; } }
+                    public class Client { public Task<int> LoadAsync(int id) => Task.FromResult(id); }
+                    public class LoadPersonQueryHandler(Client client) : IRequestHandler<LoadPersonQuery, int>
+                    {
+                        public async Task<int> Handle(LoadPersonQuery request, CancellationToken cancellationToken)
+                            => await client.LoadAsync(request.Id);
+                    }
+
+                    public class LoadPersonTests
+                    {
+                        public Task<int> Exercise() => new LoadPersonQueryHandler(new Client()).Handle(new LoadPersonQuery(), default);
+                    }
+                }
+                """;
+
+            var diagnostics = await AnalyzeAsync(Source);
+
+            diagnostics.Should().ContainSingle(d => d.Id == "ROL001");
+            diagnostics.Single(d => d.Id == "ROL001").GetMessage().Should().Contain("LoadPersonQuery");
+            GetTestOnlyDeclarations(diagnostics).Select(declaration => declaration.Text)
+                .Should().BeEquivalentTo(new[] { "LoadPersonQueryHandler", "Handle" });
+        }
+
+        [Theory]
+        [InlineData("WorkerTests", true)]
+        [InlineData("ProductionWorker", false)]
+        public async Task AnalyzerClassifiesReferencesInBaseListsByDeclaringType(string declaringType, bool expectWarning)
+        {
+            var source = $$"""
+                namespace Sample
+                {
+                    class Worker { }
+                    class {{declaringType}} : Worker { }
+                }
+                """;
+
+            var diagnostics = await AnalyzeAsync(source);
+
+            GetTestOnlyDeclarations(diagnostics).Select(declaration => declaration.Text)
+                .Should().BeEquivalentTo(expectWarning ? new[] { "Worker" } : new string[0]);
+        }
+
         private static(string Text, int Line)[] GetTestOnlyDeclarations(ImmutableArray<Diagnostic> diagnostics)
         {
             return diagnostics
