@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Concurrent;
 using System.Collections.Immutable;
+using System.Diagnostics;
 using System.Linq;
 using System.Threading;
 using Microsoft.CodeAnalysis;
@@ -25,6 +26,9 @@ namespace Mmu.Mlra.ReferenceBuddy
             null,
             WellKnownDiagnosticTags.CompilationEnd);
 
+        private static readonly ImmutableHashSet<string> _testAttributeNames =
+            ImmutableHashSet.Create(StringComparer.OrdinalIgnoreCase, "Fact", "Theory", "Test", "TestMethod", "TestClass", "TestFixture");
+
         private static readonly DiagnosticDescriptor _testOnlyRule = new DiagnosticDescriptor(
             "ROL002",
             "Class or Method Only Referenced by Tests",
@@ -36,10 +40,14 @@ namespace Mmu.Mlra.ReferenceBuddy
             null,
             WellKnownDiagnosticTags.CompilationEnd);
 
-        private static readonly ImmutableHashSet<string> _testAttributeNames =
-            ImmutableHashSet.Create(StringComparer.OrdinalIgnoreCase, "Fact", "Theory", "Test", "TestMethod", "TestClass", "TestFixture");
-
         public override ImmutableArray<DiagnosticDescriptor> SupportedDiagnostics => ImmutableArray.Create(_rule, _testOnlyRule);
+
+        [Flags]
+        private enum ReferenceKind
+        {
+            Test = 1,
+            Production = 2
+        }
 
         public override void Initialize(AnalysisContext context)
         {
@@ -52,8 +60,15 @@ namespace Mmu.Mlra.ReferenceBuddy
                 var iRequestHandler = compilationContext.Compilation.GetTypeByMetadataName("MediatR.IRequestHandler`1");
                 var iRequestHandlerOfT = compilationContext.Compilation.GetTypeByMetadataName("MediatR.IRequestHandler`2");
 
+                Debug.WriteLine($"[ReferenceBuddy] Start '{compilationContext.Compilation.AssemblyName}': " +
+                                $"IRequest={iRequest != null}, IRequest<T>={iRequestOfT != null}, " +
+                                $"IRequestHandler<T>={iRequestHandler != null}, IRequestHandler<T, R>={iRequestHandlerOfT != null}");
+
                 var trackedRequests = new ConcurrentDictionary<INamedTypeSymbol, RequestUsageData>(SymbolEqualityComparer.Default);
                 var testOnlyUsages = new ConcurrentDictionary<ISymbol, ReferenceKind>(SymbolEqualityComparer.Default);
+#if DEBUG
+                var handlerDeclarations = new ConcurrentBag<INamedTypeSymbol>();
+#endif
 
                 compilationContext.RegisterSyntaxNodeAction(
                     syntaxContext => TrackTestOnlyUsage(syntaxContext, testOnlyUsages),
@@ -69,6 +84,9 @@ namespace Mmu.Mlra.ReferenceBuddy
                     }
 
                     var typeSymbol = (INamedTypeSymbol)symbolContext.Symbol;
+#if DEBUG
+                    LogHandlerDeclaration(typeSymbol, iRequestHandler, iRequestHandlerOfT, handlerDeclarations);
+#endif
 
                     if (!IsRequestType(typeSymbol, iRequest, iRequestOfT) && !HasRequestBaseTypeSyntax(typeSymbol))
                     {
@@ -76,6 +94,7 @@ namespace Mmu.Mlra.ReferenceBuddy
                     }
 
                     trackedRequests.TryAdd(typeSymbol, new RequestUsageData(typeSymbol));
+                    Debug.WriteLine($"[ReferenceBuddy] ROL001 request declaration: '{typeSymbol}' ({typeSymbol.ContainingAssembly.Name})");
                 }, SymbolKind.NamedType);
 
                 compilationContext.RegisterSyntaxNodeAction(syntaxContext =>
@@ -99,6 +118,7 @@ namespace Mmu.Mlra.ReferenceBuddy
                     }
 
                     trackedRequests.TryAdd(classSymbol, new RequestUsageData(classSymbol));
+                    Debug.WriteLine($"[ReferenceBuddy] ROL001 request syntax: '{classSymbol}' ({classSymbol.ContainingAssembly.Name})");
                 }, SyntaxKind.ClassDeclaration);
 
                 compilationContext.RegisterSyntaxNodeAction(syntaxContext =>
@@ -120,10 +140,14 @@ namespace Mmu.Mlra.ReferenceBuddy
 
                         if (IsWithinRequest(typeSyntax, typeSymbol, syntaxContext.SemanticModel, syntaxContext.CancellationToken))
                         {
+                            Debug.WriteLine($"[ReferenceBuddy] ROL001 '{typeSymbol}': ignored self-reference at {typeSyntax.GetLocation().GetLineSpan()}");
+
                             return;
                         }
 
                         var ownerSymbol = syntaxContext.SemanticModel.GetEnclosingSymbol(typeSyntax.SpanStart, syntaxContext.CancellationToken);
+                        Debug.WriteLine($"[ReferenceBuddy] ROL001 '{typeSymbol}': reference at {typeSyntax.GetLocation().GetLineSpan()}, " +
+                                        $"owner={ownerSymbol?.ToDisplayString() ?? "<none>"} ({ownerSymbol?.Kind})");
 
                         if (ownerSymbol != null)
                         {
@@ -137,10 +161,15 @@ namespace Mmu.Mlra.ReferenceBuddy
 
                 compilationContext.RegisterCompilationEndAction(endContext =>
                 {
+                    Debug.WriteLine($"[ReferenceBuddy] End '{endContext.Compilation.AssemblyName}': " +
+                                    $"{trackedRequests.Count} requests, {testOnlyUsages.Count} ROL002 targets with references");
+
                     foreach (var requestUsage in trackedRequests.Values)
                     {
                         if (requestUsage.RequestType.IsGenericType || HasUsedImplicitlyAttribute(requestUsage.RequestType))
                         {
+                            Debug.WriteLine($"[ReferenceBuddy] ROL001 '{requestUsage.RequestType}': skipped (generic or UsedImplicitly)");
+
                             continue;
                         }
 
@@ -153,16 +182,32 @@ namespace Mmu.Mlra.ReferenceBuddy
 
                         if (location == null)
                         {
+                            Debug.WriteLine($"[ReferenceBuddy] ROL001 '{requestUsage.RequestType}': skipped (no source declaration in this compilation)");
+
                             continue;
                         }
 
                         endContext.ReportDiagnostic(Diagnostic.Create(_rule, location, requestUsage.RequestType.Name));
+                        Debug.WriteLine($"[ReferenceBuddy] ROL001 '{requestUsage.RequestType}': reported at {location.GetLineSpan()}");
                     }
+
+#if DEBUG
+                    foreach (var handler in handlerDeclarations)
+                    {
+                        if (!testOnlyUsages.ContainsKey(handler.OriginalDefinition))
+                        {
+                            var reason = IsTestOnlyCandidate(handler) ? "no qualifying direct references in this compilation" : "not a ROL002 candidate";
+                            Debug.WriteLine($"[ReferenceBuddy] ROL002 [{endContext.Compilation.AssemblyName}] handler class '{handler}': skipped ({reason})");
+                        }
+                    }
+#endif
 
                     foreach (var usage in testOnlyUsages)
                     {
                         if (usage.Value != ReferenceKind.Test)
                         {
+                            LogHandlerUsage(endContext.Compilation.AssemblyName, usage.Key, $"skipped (references: {usage.Value})");
+
                             continue;
                         }
 
@@ -170,90 +215,18 @@ namespace Mmu.Mlra.ReferenceBuddy
 
                         if (HasUsedImplicitlyAttribute(declaringClass))
                         {
+                            LogHandlerUsage(endContext.Compilation.AssemblyName, usage.Key, "skipped (UsedImplicitly)");
+
                             continue;
                         }
 
                         var location = usage.Key.Locations.First(loc => loc.IsInSource);
                         var kind = usage.Key is INamedTypeSymbol ? "Class" : "Method";
                         endContext.ReportDiagnostic(Diagnostic.Create(_testOnlyRule, location, kind, usage.Key.Name));
+                        LogHandlerUsage(endContext.Compilation.AssemblyName, usage.Key, $"reported at {location.GetLineSpan()}");
                     }
                 });
             });
-        }
-
-        private static void TrackTestOnlyUsage(
-            SyntaxNodeAnalysisContext context,
-            ConcurrentDictionary<ISymbol, ReferenceKind> usages)
-        {
-            var target = context.SemanticModel.GetSymbolInfo(context.Node, context.CancellationToken).Symbol;
-
-            if (context.Node is ImplicitObjectCreationExpressionSyntax && target is IMethodSymbol constructor)
-            {
-                target = constructor.ContainingType.OriginalDefinition;
-            }
-            else if (target is IMethodSymbol method)
-            {
-                method = method.ReducedFrom ?? method;
-                target = (method.PartialDefinitionPart ?? method).OriginalDefinition;
-            }
-            else if (target is INamedTypeSymbol type)
-            {
-                target = type.OriginalDefinition;
-            }
-
-            if (target == null || !IsTestOnlyCandidate(target))
-            {
-                return;
-            }
-
-            var owner = context.SemanticModel.GetEnclosingSymbol(context.Node.SpanStart, context.CancellationToken);
-
-            if (owner == null || IsWithinDeclaration(owner, target))
-            {
-                return;
-            }
-
-            var kind = IsInsideUnitTest(owner) ? ReferenceKind.Test : ReferenceKind.Production;
-            usages.AddOrUpdate(target, kind, (_, existing) => existing | kind);
-        }
-
-        private static bool IsTestOnlyCandidate(ISymbol symbol)
-        {
-            var isClass = symbol is INamedTypeSymbol type && type.TypeKind == TypeKind.Class;
-            var isClassMethod = symbol is IMethodSymbol method &&
-                                (method.MethodKind == MethodKind.Ordinary || method.MethodKind == MethodKind.LocalFunction) &&
-                                method.ContainingType?.TypeKind == TypeKind.Class;
-
-            return (isClass || isClassMethod) && !symbol.IsImplicitlyDeclared &&
-                   symbol.Locations.Any(location => location.IsInSource) && !IsInsideUnitTest(symbol);
-        }
-
-        private static bool IsWithinDeclaration(ISymbol owner, ISymbol target)
-        {
-            for (var current = owner; current != null; current = current.ContainingSymbol)
-            {
-                var declaration = current is IMethodSymbol method ? method.PartialDefinitionPart ?? method : current;
-
-                if (SymbolEqualityComparer.Default.Equals(declaration.OriginalDefinition, target))
-                {
-                    return true;
-                }
-            }
-
-            return false;
-        }
-
-        [Flags]
-        private enum ReferenceKind
-        {
-            Test = 1,
-            Production = 2
-        }
-
-        private static bool HasUsedImplicitlyAttribute(INamedTypeSymbol typeSymbol)
-        {
-            return typeSymbol.GetAttributes().Any(attribute =>
-                attribute.AttributeClass?.ToDisplayString() == "JetBrains.Annotations.UsedImplicitlyAttribute");
         }
 
         private static bool HasRequestBaseTypeSyntax(ClassDeclarationSyntax classDeclaration)
@@ -290,6 +263,12 @@ namespace Mmu.Mlra.ReferenceBuddy
             }
 
             return false;
+        }
+
+        private static bool HasUsedImplicitlyAttribute(INamedTypeSymbol typeSymbol)
+        {
+            return typeSymbol.GetAttributes().Any(attribute =>
+                attribute.AttributeClass?.ToDisplayString() == "JetBrains.Annotations.UsedImplicitlyAttribute");
         }
 
         private static bool IsAssociatedHandlerType(
@@ -467,6 +446,17 @@ namespace Mmu.Mlra.ReferenceBuddy
             return false;
         }
 
+        private static bool IsTestOnlyCandidate(ISymbol symbol)
+        {
+            var isClass = symbol is INamedTypeSymbol type && type.TypeKind == TypeKind.Class;
+            var isClassMethod = symbol is IMethodSymbol method &&
+                                (method.MethodKind == MethodKind.Ordinary || method.MethodKind == MethodKind.LocalFunction) &&
+                                method.ContainingType?.TypeKind == TypeKind.Class;
+
+            return (isClass || isClassMethod) && !symbol.IsImplicitlyDeclared &&
+                   symbol.Locations.Any(location => location.IsInSource) && !IsInsideUnitTest(symbol);
+        }
+
         private static bool IsUsedOnlyInTestsOrHandlers(
             RequestUsageData requestUsage,
             INamedTypeSymbol iRequestHandler,
@@ -474,6 +464,8 @@ namespace Mmu.Mlra.ReferenceBuddy
         {
             if (requestUsage.UsageOwners.IsEmpty)
             {
+                Debug.WriteLine($"[ReferenceBuddy] ROL001 '{requestUsage.RequestType}': no reference owners found");
+
                 return true;
             }
 
@@ -487,23 +479,46 @@ namespace Mmu.Mlra.ReferenceBuddy
                 if (SymbolEqualityComparer.Default.Equals(usageOwner, requestUsage.RequestType) ||
                     SymbolEqualityComparer.Default.Equals(usageOwner.ContainingType, requestUsage.RequestType))
                 {
+                    Debug.WriteLine($"[ReferenceBuddy] ROL001 '{requestUsage.RequestType}': '{usageOwner}' classified as self-reference");
+
                     continue;
                 }
 
                 if (IsInsideUnitTest(usageOwner))
                 {
+                    Debug.WriteLine($"[ReferenceBuddy] ROL001 '{requestUsage.RequestType}': '{usageOwner}' classified as test");
+
                     continue;
                 }
 
                 if (IsInsideHandler(usageOwner, requestUsage.RequestType, iRequestHandler, iRequestHandlerOfT))
                 {
+                    Debug.WriteLine($"[ReferenceBuddy] ROL001 '{requestUsage.RequestType}': '{usageOwner}' classified as associated handler");
+
                     continue;
                 }
+
+                Debug.WriteLine($"[ReferenceBuddy] ROL001 '{requestUsage.RequestType}': skipped (production reference from '{usageOwner}', {usageOwner.Kind})");
 
                 return false;
             }
 
             return true;
+        }
+
+        private static bool IsWithinDeclaration(ISymbol owner, ISymbol target)
+        {
+            for (var current = owner; current != null; current = current.ContainingSymbol)
+            {
+                var declaration = current is IMethodSymbol method ? method.PartialDefinitionPart ?? method : current;
+
+                if (SymbolEqualityComparer.Default.Equals(declaration.OriginalDefinition, target))
+                {
+                    return true;
+                }
+            }
+
+            return false;
         }
 
         private static bool IsWithinRequest(
@@ -524,6 +539,50 @@ namespace Mmu.Mlra.ReferenceBuddy
             return declarationSymbol != null && SymbolEqualityComparer.Default.Equals(declarationSymbol, requestType);
         }
 
+#if DEBUG
+        private static void LogHandlerDeclaration(
+            INamedTypeSymbol type,
+            INamedTypeSymbol handler,
+            INamedTypeSymbol handlerOfT,
+            ConcurrentBag<INamedTypeSymbol> declarations)
+        {
+            var isHandler = false;
+
+            foreach (var implementedInterface in type.AllInterfaces)
+            {
+                if (IsRequestHandlerInterface(implementedInterface, handler, handlerOfT))
+                {
+                    isHandler = true;
+                    Debug.WriteLine($"[ReferenceBuddy] Handler declaration: '{type}' ({type.ContainingAssembly.Name}) implements '{implementedInterface}'");
+                }
+            }
+
+            if (isHandler)
+            {
+                declarations.Add(type);
+            }
+        }
+#endif
+
+        [Conditional("DEBUG")]
+        private static void LogHandlerUsage(
+            string assemblyName,
+            ISymbol target,
+            string message,
+            SyntaxNode reference = null,
+            ISymbol owner = null,
+            bool ownerEvaluated = true)
+        {
+            var type = target as INamedTypeSymbol ?? (target as IMethodSymbol)?.ContainingType;
+
+            if (type != null && type.AllInterfaces.Any(implementedInterface => IsRequestHandlerInterface(implementedInterface, null, null)))
+            {
+                var ownerDisplay = ownerEvaluated ? owner?.ToDisplayString() ?? "<none>" : "<not evaluated>";
+                var referenceDetails = reference == null ? string.Empty : $"; owner={ownerDisplay}, at {reference.GetLocation().GetLineSpan()}";
+                Debug.WriteLine($"[ReferenceBuddy] ROL002 [{assemblyName}] '{target}' (declared in '{type.ContainingAssembly?.Name}'): {message}{referenceDetails}");
+            }
+        }
+
         private static INamedTypeSymbol ResolveType(
             TypeSyntax typeSyntax,
             SemanticModel semanticModel,
@@ -535,6 +594,47 @@ namespace Mmu.Mlra.ReferenceBuddy
             }
 
             return semanticModel.GetTypeInfo(typeSyntax, cancellationToken).Type as INamedTypeSymbol;
+        }
+
+        private static void TrackTestOnlyUsage(
+            SyntaxNodeAnalysisContext context,
+            ConcurrentDictionary<ISymbol, ReferenceKind> usages)
+        {
+            var target = context.SemanticModel.GetSymbolInfo(context.Node, context.CancellationToken).Symbol;
+
+            if (context.Node is ImplicitObjectCreationExpressionSyntax && target is IMethodSymbol constructor)
+            {
+                target = constructor.ContainingType.OriginalDefinition;
+            }
+            else if (target is IMethodSymbol method)
+            {
+                method = method.ReducedFrom ?? method;
+                target = (method.PartialDefinitionPart ?? method).OriginalDefinition;
+            }
+            else if (target is INamedTypeSymbol type)
+            {
+                target = type.OriginalDefinition;
+            }
+
+            if (target == null || !IsTestOnlyCandidate(target))
+            {
+                LogHandlerUsage(context.SemanticModel.Compilation.AssemblyName, target, "ignored non-candidate reference", context.Node, ownerEvaluated: false);
+
+                return;
+            }
+
+            var owner = context.SemanticModel.GetEnclosingSymbol(context.Node.SpanStart, context.CancellationToken);
+
+            if (owner == null || IsWithinDeclaration(owner, target))
+            {
+                LogHandlerUsage(context.SemanticModel.Compilation.AssemblyName, target, "ignored (no owner or self-reference)", context.Node, owner);
+
+                return;
+            }
+
+            var kind = IsInsideUnitTest(owner) ? ReferenceKind.Test : ReferenceKind.Production;
+            usages.AddOrUpdate(target, kind, (_, existing) => existing | kind);
+            LogHandlerUsage(context.SemanticModel.Compilation.AssemblyName, target, kind.ToString(), context.Node, owner);
         }
 
         private sealed class RequestUsageData
