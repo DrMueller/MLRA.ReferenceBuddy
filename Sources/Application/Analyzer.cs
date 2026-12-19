@@ -52,9 +52,8 @@ namespace Mmu.Mlra.ReferenceBuddy
         public override void Initialize(AnalysisContext context)
         {
 #if DEBUG
-            System.Diagnostics.Debugger.Launch();
+            Debugger.Launch();
 #endif
-
 
             context.ConfigureGeneratedCodeAnalysis(GeneratedCodeAnalysisFlags.Analyze);
             context.EnableConcurrentExecution();
@@ -245,47 +244,25 @@ namespace Mmu.Mlra.ReferenceBuddy
             catch (Exception exception) when (!IsExpectedCancellation(exception, compilationContext.CancellationToken))
             {
                 LogCallbackException("CompilationStart", exception);
+
                 throw;
             }
 #endif
         }
 
-        private static Action<TContext> WithExceptionDebugging<TContext>(
-            string callbackName,
-            Func<TContext, CancellationToken> getCancellationToken,
-            Action<TContext> callback)
+        private static ISymbol GetReferenceOwner(SyntaxNodeAnalysisContext context)
         {
-#if DEBUG
-            return context =>
+            var owner = context.SemanticModel.GetEnclosingSymbol(context.Node.SpanStart, context.CancellationToken);
+
+            // The enclosing symbol in a base list can be the namespace rather than the declaring type.
+            if (owner is INamespaceSymbol &&
+                context.Node.Ancestors().OfType<BaseListSyntax>().FirstOrDefault()?.Parent is TypeDeclarationSyntax declaringType)
             {
-                try
-                {
-                    callback(context);
-                }
-                catch (Exception exception) when (!IsExpectedCancellation(exception, getCancellationToken(context)))
-                {
-                    LogCallbackException(callbackName, exception);
-                    throw;
-                }
-            };
-#else
-            return callback;
-#endif
-        }
+                return context.SemanticModel.GetDeclaredSymbol(declaringType, context.CancellationToken) ?? owner;
+            }
 
-#if DEBUG
-        private static bool IsExpectedCancellation(Exception exception, CancellationToken cancellationToken)
-        {
-            return exception is OperationCanceledException canceled &&
-                   cancellationToken.IsCancellationRequested &&
-                   canceled.CancellationToken == cancellationToken;
+            return owner;
         }
-
-        private static void LogCallbackException(string callbackName, Exception exception)
-        {
-            Debug.WriteLine($"[ReferenceBuddy] {callbackName} failed: {exception}");
-        }
-#endif
 
         private static bool HasRequestBaseTypeSyntax(ClassDeclarationSyntax classDeclaration)
         {
@@ -504,20 +481,6 @@ namespace Mmu.Mlra.ReferenceBuddy
             return false;
         }
 
-        private static ISymbol GetReferenceOwner(SyntaxNodeAnalysisContext context)
-        {
-            var owner = context.SemanticModel.GetEnclosingSymbol(context.Node.SpanStart, context.CancellationToken);
-
-            // The enclosing symbol in a base list can be the namespace rather than the declaring type.
-            if (owner is INamespaceSymbol &&
-                context.Node.Ancestors().OfType<BaseListSyntax>().FirstOrDefault()?.Parent is TypeDeclarationSyntax declaringType)
-            {
-                return context.SemanticModel.GetDeclaredSymbol(declaringType, context.CancellationToken) ?? owner;
-            }
-
-            return owner;
-        }
-
         private static bool IsTestOnlyCandidate(ISymbol symbol)
         {
             var isClass = symbol is INamedTypeSymbol type && type.TypeKind == TypeKind.Class;
@@ -709,6 +672,30 @@ namespace Mmu.Mlra.ReferenceBuddy
             LogHandlerUsage(context.SemanticModel.Compilation.AssemblyName, target, kind.ToString(), context.Node, owner);
         }
 
+        private static Action<TContext> WithExceptionDebugging<TContext>(
+            string callbackName,
+            Func<TContext, CancellationToken> getCancellationToken,
+            Action<TContext> callback)
+        {
+#if DEBUG
+            return context =>
+            {
+                try
+                {
+                    callback(context);
+                }
+                catch (Exception exception) when (!IsExpectedCancellation(exception, getCancellationToken(context)))
+                {
+                    LogCallbackException(callbackName, exception);
+
+                    throw;
+                }
+            };
+#else
+            return callback;
+#endif
+        }
+
         private sealed class RequestUsageData
         {
             public INamedTypeSymbol RequestType { get; }
@@ -720,5 +707,19 @@ namespace Mmu.Mlra.ReferenceBuddy
                 UsageOwners = new ConcurrentBag<ISymbol>();
             }
         }
+
+#if DEBUG
+        private static bool IsExpectedCancellation(Exception exception, CancellationToken cancellationToken)
+        {
+            return exception is OperationCanceledException canceled &&
+                   cancellationToken.IsCancellationRequested &&
+                   canceled.CancellationToken == cancellationToken;
+        }
+
+        private static void LogCallbackException(string callbackName, Exception exception)
+        {
+            Debug.WriteLine($"[ReferenceBuddy] {callbackName} failed: {exception}");
+        }
+#endif
     }
 }
