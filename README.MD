@@ -1,5 +1,45 @@
 # MLRA.ReferenceBuddy
 
+## Why the analyzer cannot determine solution-wide usage
+
+A regular Roslyn `DiagnosticAnalyzer` analyzes one project compilation at a time.
+Its compilation-end action runs at the end of that project compilation, not at
+the end of the solution. A project reference gives the analyzer symbols from
+the referenced assembly, but not the source syntax trees of projects that
+reference it.
+
+For example, suppose `Application` declares `LoadFarmLicenseQuery`,
+`Application.UnitTests` references it from a `[Fact]` test, and `Presentation`
+dispatches it through `SendAsync`. While analyzing `Application`, the analyzer
+can see the query and its handler, but it cannot see the controller source in
+`Presentation` or the test source in `Application.UnitTests`. An analyzer run
+for `Presentation` can see the dispatch, but that is a different compilation
+and does not send its result back to the analyzer run for `Application`.
+
+Therefore a regular analyzer cannot reliably make a solution-wide negative
+claim such as "there are no references outside handlers and tests" and report
+that result at the request declaration. Adding the analyzer to every project
+does not combine their reference data.
+
+Solution-wide analysis is still possible with Roslyn. A solution-aware host,
+such as a command-line tool or IDE/Workspace extension, can open the solution,
+search references across its projects, classify them, and report a diagnostic.
+In that design, the host performs the solution-wide aggregation; it is not done
+by a standalone `DiagnosticAnalyzer`. A build integration could also provide a
+precomputed solution-wide reference index to an analyzer, but that index must
+be generated and kept in sync for the whole solution.
+
+## What this analyzer currently does
+
+ReferenceBuddy analyzes references within the current compilation. In
+particular, `ROL001` currently treats a production reference from a handler as
+a production use and suppresses the warning. Changing that classification to
+allow handler references is a separate rule change; it does not remove the
+project-compilation boundary described above.
+
+For the details of `ROL001`, `ROL002`, test recognition, and other analysis
+limits, see the sections below.
+
 ReferenceBuddy is a C# Roslyn analyzer that flags code which has no visible production references. It helps you review whether a MediatR request, class, or method is still needed, even if it is covered by tests. A warning is a prompt to review the code, not proof that it is safe to delete.
 
 [![Build Status](https://drmueller.visualstudio.com/Fun%20Project/_apis/build/status%2FMLRA%2FMLRA.ReferenceBuddy-CI?repoName=DrMueller%2FMLRA.ReferenceBuddy&branchName=master)](https://drmueller.visualstudio.com/Fun%20Project/_build/latest?definitionId=260&repoName=DrMueller%2FMLRA.ReferenceBuddy&branchName=master)

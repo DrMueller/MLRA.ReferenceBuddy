@@ -401,6 +401,15 @@ namespace Mmu.Mlra.ReferenceBuddy
 
         private static bool IsRequestType(INamedTypeSymbol typeSymbol, INamedTypeSymbol iRequest, INamedTypeSymbol iRequestOfT)
         {
+            // check if the symbol is of type LoadFarmLicenseQuery
+            Debug.WriteLine("TypeSymbol: " + typeSymbol?.ToDisplayString());
+            Debug.WriteLine("iRequest: " + iRequest?.ToDisplayString());
+            Debug.WriteLine("iRequestOfT: " + iRequestOfT?.ToDisplayString());
+
+            var tra = iRequest.BaseType;
+            var tra2 = iRequest.ContainingType;
+            var tra3 = iRequest.GetType();
+
             if (typeSymbol == null || typeSymbol.TypeKind != TypeKind.Class)
             {
                 return false;
