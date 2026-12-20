@@ -191,7 +191,7 @@ namespace Mmu.Mlra.ReferenceBuddy
                             continue;
                         }
 
-                        var location = requestUsage.RequestType.Locations.FirstOrDefault(loc => loc.IsInSource);
+                        var location = requestUsage.RequestType.Locations.FirstOrDefault(loc => IsInCompilation(loc, endContext.Compilation));
 
                         if (location == null)
                         {
@@ -233,7 +233,15 @@ namespace Mmu.Mlra.ReferenceBuddy
                             continue;
                         }
 
-                        var location = usage.Key.Locations.First(loc => loc.IsInSource);
+                        var location = usage.Key.Locations.FirstOrDefault(loc => IsInCompilation(loc, endContext.Compilation));
+
+                        if (location == null)
+                        {
+                            LogHandlerUsage(endContext.Compilation.AssemblyName, usage.Key, "skipped (no source declaration in this compilation)");
+
+                            continue;
+                        }
+
                         var kind = usage.Key is INamedTypeSymbol ? "Class" : "Method";
                         endContext.ReportDiagnostic(Diagnostic.Create(_testOnlyRule, location, kind, usage.Key.Name));
                         LogHandlerUsage(endContext.Compilation.AssemblyName, usage.Key, $"reported at {location.GetLineSpan()}");
@@ -304,6 +312,13 @@ namespace Mmu.Mlra.ReferenceBuddy
         {
             return typeSymbol.GetAttributes().Any(attribute =>
                 attribute.AttributeClass?.ToDisplayString() == "JetBrains.Annotations.UsedImplicitlyAttribute");
+        }
+
+        private static bool IsInCompilation(Location location, Compilation compilation)
+        {
+            return location.IsInSource &&
+                   location.SourceTree != null &&
+                   compilation.SyntaxTrees.Contains(location.SourceTree);
         }
 
         private static bool IsInsideUnitTest(ISymbol symbol)

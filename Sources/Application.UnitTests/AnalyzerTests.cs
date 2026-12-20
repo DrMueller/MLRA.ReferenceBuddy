@@ -383,6 +383,55 @@ namespace Sample
                 .ToArray();
         }
 
+        [Fact]
+        public async Task AnalyzerDoesNotReportTestOnlyReferenceToSymbolDeclaredInReferencedCompilation()
+        {
+            const string ReferenceLibrarySource = """
+                namespace Domain
+                {
+                    public class TaetigkeitOverviewBo { public void Calculate() { } }
+                }
+                """;
+            const string TestSource = """
+                namespace DomainTests
+                {
+                    public class TaetigkeitOverviewBoTests
+                    {
+                        void Exercise() => new Domain.TaetigkeitOverviewBo().Calculate();
+                    }
+                }
+                """;
+
+            var diagnostics = await AnalyzeWithCompilationReferenceAsync(ReferenceLibrarySource, TestSource);
+
+            diagnostics.Should().NotContain(d => d.Id == "ROL002");
+            diagnostics.Should().NotContain(d => d.Id == "AD0001");
+        }
+
+        private static async Task<ImmutableArray<Diagnostic>> AnalyzeWithCompilationReferenceAsync(string referencedSource, params string[] sources)
+        {
+            var referencedCompilation = CSharpCompilation.Create(
+                "Domain",
+                [CSharpSyntaxTree.ParseText(referencedSource, new CSharpParseOptions(LanguageVersion.Latest))],
+                CreatePlatformReferences(),
+                new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary));
+
+            var syntaxTrees = sources
+                .Select(src => CSharpSyntaxTree.ParseText(src, new CSharpParseOptions(LanguageVersion.Latest)))
+                .ToArray();
+
+            var compilation = CSharpCompilation.Create(
+                "Domain.UnitTests",
+                syntaxTrees,
+                CreatePlatformReferences().Append<MetadataReference>(referencedCompilation.ToMetadataReference()),
+                new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary));
+
+            var analyzers = ImmutableArray.Create<DiagnosticAnalyzer>(new Analyzer());
+            var withAnalyzers = compilation.WithAnalyzers(analyzers);
+
+            return await withAnalyzers.GetAnalyzerDiagnosticsAsync();
+        }
+
         private static async Task<ImmutableArray<Diagnostic>> AnalyzeAsync(params string[] sources)
         {
             var syntaxTrees = sources
