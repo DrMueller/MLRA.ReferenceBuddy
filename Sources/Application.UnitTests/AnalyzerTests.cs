@@ -280,7 +280,7 @@ namespace Sample
         }
 
         [Fact]
-        public async Task AnalyzerReportsRequestReferencedOnlyByPrimaryConstructorHandlerAndTest()
+        public async Task AnalyzerDoesNotReportRequestReferencedOnlyByAssociatedHandlerAndTest()
         {
             const string Source = """
                 namespace MediatR
@@ -315,10 +315,43 @@ namespace Sample
 
             var diagnostics = await AnalyzeAsync(Source);
 
-            diagnostics.Should().ContainSingle(d => d.Id == "ROL001");
-            diagnostics.Single(d => d.Id == "ROL001").GetMessage().Should().Contain("LoadPersonQuery");
+            diagnostics.Should().NotContain(d => d.Id == "ROL001");
             GetTestOnlyDeclarations(diagnostics).Select(declaration => declaration.Text)
                 .Should().BeEquivalentTo(new[] { "LoadPersonQueryHandler", "Handle" });
+        }
+
+        [Fact]
+        public async Task AnalyzerDoesNotReportRequestDispatchedOnlyByHandlerAcrossCompilationBoundary()
+        {
+            const string Source = """
+                namespace MediatR
+                {
+                    public interface IRequest<TResponse> { }
+                    public interface IRequestHandler<TRequest, TResponse> where TRequest : IRequest<TResponse>
+                    {
+                        System.Threading.Tasks.Task<TResponse> Handle(TRequest request, System.Threading.CancellationToken cancellationToken);
+                    }
+                }
+
+                namespace Sample
+                {
+                    using MediatR;
+                    using System.Threading;
+                    using System.Threading.Tasks;
+
+                    public class LoadFarmLicenseQuery : IRequest<int> { }
+
+                    internal class LoadFarmLicenseQueryHandler : IRequestHandler<LoadFarmLicenseQuery, int>
+                    {
+                        public Task<int> Handle(LoadFarmLicenseQuery request, CancellationToken cancellationToken)
+                            => Task.FromResult(0);
+                    }
+                }
+                """;
+
+            var diagnostics = await AnalyzeAsync(Source);
+
+            diagnostics.Should().NotContain(d => d.Id == "ROL001");
         }
 
         [Theory]

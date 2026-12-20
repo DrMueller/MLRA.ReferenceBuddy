@@ -18,7 +18,7 @@ namespace Mmu.Mlra.ReferenceBuddy
         private static readonly DiagnosticDescriptor _rule = new DiagnosticDescriptor(
             DiagnosticId,
             "Unused MediatR Request",
-            "Request '{0}' is only used in unit tests and/or handlers and is otherwise unused",
+            "Request '{0}' is only used in unit tests and is otherwise unused",
             "Usage",
             DiagnosticSeverity.Warning,
             true,
@@ -186,7 +186,7 @@ namespace Mmu.Mlra.ReferenceBuddy
                             continue;
                         }
 
-                        if (!IsUsedOnlyInTestsOrHandlers(requestUsage, iRequestHandler, iRequestHandlerOfT))
+                        if (!IsUsedOnlyInTests(requestUsage))
                         {
                             continue;
                         }
@@ -304,56 +304,6 @@ namespace Mmu.Mlra.ReferenceBuddy
         {
             return typeSymbol.GetAttributes().Any(attribute =>
                 attribute.AttributeClass?.ToDisplayString() == "JetBrains.Annotations.UsedImplicitlyAttribute");
-        }
-
-        private static bool IsAssociatedHandlerType(
-            INamedTypeSymbol handlerType,
-            INamedTypeSymbol requestType,
-            INamedTypeSymbol iRequestHandler,
-            INamedTypeSymbol iRequestHandlerOfT)
-        {
-            foreach (var implementedInterface in handlerType.AllInterfaces)
-            {
-                if (!IsRequestHandlerInterface(implementedInterface, iRequestHandler, iRequestHandlerOfT))
-                {
-                    continue;
-                }
-
-                if (implementedInterface.TypeArguments.Length < 1)
-                {
-                    continue;
-                }
-
-                if (implementedInterface.TypeArguments[0] is INamedTypeSymbol handledRequest &&
-                    SymbolEqualityComparer.Default.Equals(handledRequest, requestType))
-                {
-                    return true;
-                }
-            }
-
-            return false;
-        }
-
-        private static bool IsInsideHandler(
-            ISymbol symbol,
-            INamedTypeSymbol requestType,
-            INamedTypeSymbol iRequestHandler,
-            INamedTypeSymbol iRequestHandlerOfT)
-        {
-            var current = symbol;
-
-            while (current != null)
-            {
-                if (current is INamedTypeSymbol namedType &&
-                    IsAssociatedHandlerType(namedType, requestType, iRequestHandler, iRequestHandlerOfT))
-                {
-                    return true;
-                }
-
-                current = current.ContainingSymbol;
-            }
-
-            return false;
         }
 
         private static bool IsInsideUnitTest(ISymbol symbol)
@@ -492,10 +442,7 @@ namespace Mmu.Mlra.ReferenceBuddy
                    symbol.Locations.Any(location => location.IsInSource) && !IsInsideUnitTest(symbol);
         }
 
-        private static bool IsUsedOnlyInTestsOrHandlers(
-            RequestUsageData requestUsage,
-            INamedTypeSymbol iRequestHandler,
-            INamedTypeSymbol iRequestHandlerOfT)
+        private static bool IsUsedOnlyInTests(RequestUsageData requestUsage)
         {
             if (requestUsage.UsageOwners.IsEmpty)
             {
@@ -522,13 +469,6 @@ namespace Mmu.Mlra.ReferenceBuddy
                 if (IsInsideUnitTest(usageOwner))
                 {
                     Debug.WriteLine($"[ReferenceBuddy] ROL001 '{requestUsage.RequestType}': '{usageOwner}' classified as test");
-
-                    continue;
-                }
-
-                if (IsInsideHandler(usageOwner, requestUsage.RequestType, iRequestHandler, iRequestHandlerOfT))
-                {
-                    Debug.WriteLine($"[ReferenceBuddy] ROL001 '{requestUsage.RequestType}': '{usageOwner}' classified as associated handler");
 
                     continue;
                 }

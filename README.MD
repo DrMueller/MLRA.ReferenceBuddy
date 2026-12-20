@@ -10,7 +10,7 @@ Both rules report warnings at the declaration of the affected symbol.
 
 | Rule | What it checks | When it warns |
 | --- | --- | --- |
-| `ROL001` | Non-generic MediatR request classes (`IRequest` or `IRequest<TResponse>`) | The request has no references outside tests, its own declaration, and its associated handlers. A completely unreferenced request also triggers this rule. The warning points to the request, not the handler. |
+| `ROL001` | Non-generic MediatR request classes (`IRequest` or `IRequest<TResponse>`) | The request has no references outside tests and its own declaration. A reference from a handler or any other production code suppresses the rule; only test references and self-references are ignored. A completely unreferenced request also triggers this rule. The warning points to the request, not the handler. |
 | `ROL002` | Classes, methods, and local functions declared in classes, regardless of naming or DI registration | The symbol has at least one direct test reference and no direct production reference in the same compilation. Test declarations and self-references do not count. A symbol with no references does not trigger this rule. |
 
 For example, if only `OrderTests` calls `OrderService.CalculateTotal()`, `ROL002` can warn on `CalculateTotal`. If a production class also calls it directly, the method does not trigger the rule. The service class is evaluated separately based on references to the class itself.
