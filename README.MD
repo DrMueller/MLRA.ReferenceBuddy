@@ -24,18 +24,3 @@ The analyzer uses naming and attribute conventions. It recognizes names ending i
 Place `[JetBrains.Annotations.UsedImplicitly]` on a class to suppress `ROL001` for that class and `ROL002` for that class and its methods. References **from** the annotated class to other declarations still count.
 
 The analyzer only sees references in the current compilation. It does not follow callers in other projects or infer indirect usages through reflection, runtime dispatch, or dependency injection. `ROL002` counts direct references in generated code; `ROL001` ignores generated code.
-
-## Debugging missing warnings
-
-Build the VSIX and analyzer in **Debug**, set the VSIX project as the startup project, and start debugging. Open the affected solution in the experimental Visual Studio instance. In the debugging instance's **Output → Debug** window, look for lines prefixed with `[ReferenceBuddy]`. If live analysis runs in a separate process, attach the debugger to the Roslyn process hosting the analyzer.
-
-- `Start` and `End` identify the compilation being analyzed. `ROL001` logs recognized requests, reference locations and owners, and the decision to report or skip the warning on the **request**.
-- `Handler declaration` shows which MediatR interface the handler implements. `ROL002` logs direct references to the handler or its methods, whether they counted as `Test` or `Production`, and any report or skip decision for tracked targets. When no direct references count for a handler class, the trace explicitly records why the class was skipped. A handler declaration alone does not produce a `ROL002` warning. A test in a separate project cannot provide a direct test reference in the handler's compilation.
-
-Unexpected callback exceptions appear as `[ReferenceBuddy] <callback> failed:` followed by the full exception and stack trace. Set a breakpoint in `LogCallbackException` to inspect the exception before it is rethrown. Expected callback cancellation is not logged.
-
-The traces do not change warning behavior and are omitted from Release builds. Review source paths and symbol names before sharing the output.
-
-## Dependency policy
-
-Direct NuGet dependencies use major-bounded version ranges (for example `[x.y.z, nextMajor.0.0)`) to keep compatibility broad while avoiding unintended major-version upgrades.
