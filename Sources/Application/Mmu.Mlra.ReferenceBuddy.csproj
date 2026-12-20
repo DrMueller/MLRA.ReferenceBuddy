@@ -1,4 +1,4 @@
-<Project Sdk="Microsoft.NET.Sdk">
+﻿<Project Sdk="Microsoft.NET.Sdk">
 
   <PropertyGroup>
     <TargetFramework>netstandard2.0</TargetFramework>
@@ -19,9 +19,16 @@
 	<Version Condition="'$(BUILD_BUILDNUMBER)' != '' ">$(BUILD_BUILDNUMBER)</Version>
 	<AssemblyVersion Condition="'$(BUILD_BUILDNUMBER)' == '' ">1.0.0.0</AssemblyVersion>
 	<PackageId>MLRA.ReferenceBuddy</PackageId>
-	  <IsRoslynComponent>true</IsRoslynComponent>
-
+	<IsRoslynComponent>true</IsRoslynComponent>
+	<IncludeBuildOutput>false</IncludeBuildOutput>
   </PropertyGroup>
+
+	<ItemGroup>
+		<None Include="$(OutputPath)\$(AssemblyName).dll"
+			Pack="true"
+			PackagePath="analyzers/dotnet/cs"
+			Visible="false" />
+	</ItemGroup>
 
 	<ItemGroup>
 		<None Include="Infrastructure\Assets\M.png" Pack="true" PackagePath="\" />
